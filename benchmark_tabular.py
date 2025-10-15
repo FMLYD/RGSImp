@@ -10,7 +10,7 @@ import numpy as np
 import os
 import argparse
 from hyperimpute.plugins.imputers import Imputers, ImputerPlugin
-from utils.utils import RMSE, MAE,MSE
+from utils.utils import RMSE, MAE, MSE
 from hyperimpute.plugins.utils.simulate import simulate_nan
 from hyperimpute.utils.optimizer import EarlyStoppingExceeded, create_study
 import hyperimpute.plugins.core.params as params
@@ -52,54 +52,55 @@ args = parser.parse_args()
 torch.set_default_tensor_type('torch.FloatTensor')
 
 def load_data(file_path="./masked_datasets/faced_graph_masked.npz"):
-    """加载指定路径的NPZ文件，处理边索引格式的邻接数据"""
+    """Load the NPZ file from the specified path and process adjacency data in edge index format"""
     try:
         data = np.load(file_path)
         required_keys = ['A', 'X_original', 'X_masked', 'mask']
         missing_keys = [key for key in required_keys if key not in data]
         
         if missing_keys:
-            raise ValueError(f"NPZ文件缺少必要的键: {missing_keys}")
+            raise ValueError(f"NPZ file is missing required keys: {missing_keys}")
         
-        # 提取数据
+        # Extract data
         result = {
-            'A': data['A'],           # 边索引，形状为[2, 边数]
+            'A': data['A'],           # Edge index with shape [2, number of edges]
             'X_original': data['X_original'],
             'X_masked': data['X_masked'],
             'mask': data['mask']
         }
         
-        # 数据验证
+        # Data validation
         num_nodes = result['X_original'].shape[0]
         
-        # 验证边索引格式
+        # Validate edge index format
         if len(result['A'].shape) != 2 or result['A'].shape[0] != 2:
-            raise ValueError(f"边索引形状错误: 预期 (2, 边数), 实际 {result['A'].shape}")
+            raise ValueError(f"Edge index shape is incorrect: expected (2, number of edges), got {result['A'].shape}")
         
-        # 验证节点索引是否在有效范围内
+        # Validate node indices are within valid range
         max_node_idx = int(np.max(result['A']))
         if max_node_idx >= num_nodes:
-            raise ValueError(f"边索引中包含无效节点 {max_node_idx}, 节点总数为 {num_nodes}")
+            raise ValueError(f"Edge index contains invalid node {max_node_idx}, total number of nodes is {num_nodes}")
         
-        # 检查掩码形状是否正确
+        # Check if mask shape is correct
         if result['mask'].shape != result['X_original'].shape:
-            raise ValueError(f"掩码形状错误: 预期 {result['X_original'].shape}, 实际 {result['mask'].shape}")
+            raise ValueError(f"Mask shape is incorrect: expected {result['X_original'].shape}, got {result['mask'].shape}")
         
-        # 检查是否有NaN值
+        # Check for NaN values
         
         
         return result
     
     except FileNotFoundError:
-        raise FileNotFoundError(f"文件未找到: {file_path}")
+        raise FileNotFoundError(f"File not found: {file_path}")
     except Exception as e:
-        raise Exception(f"加载数据时发生错误: {str(e)}")
+        raise Exception(f"Error occurred while loading data: {str(e)}")
+
 def edge_index_to_adj(edge_index, num_nodes, edge_weight=None, undirected=True):
     """
     Convert PyG edge_index [2, E] (torch or numpy) to adjacency numpy array (num_nodes x num_nodes).
-    Accumulates duplicate edges. If undirected, symmetrize.
+    Accumulates duplicate edges. If undirected, symmetrize the adjacency matrix.
     """
-    # to torch
+    # Convert to torch
     if isinstance(edge_index, np.ndarray):
         edge_index = torch.from_numpy(edge_index).long()
     edge_index = edge_index.long().to(DEVICE)
@@ -120,12 +121,12 @@ def edge_index_to_adj(edge_index, num_nodes, edge_weight=None, undirected=True):
         A.index_put_((dst, src), edge_weight, accumulate=True)
 
     return A.cpu().numpy()
+
 def add_self_loops_to_adj(edge_index, num_nodes, edge_weight=None, undirected=True):
     """
-    在 edge_index 上添加自环并转为邻接矩阵
+    Add self-loops to edge_index and convert to adjacency matrix
     """
-    # 添加自环
-    
+    # Add self-loops
     self_loops = torch.arange(num_nodes, dtype=torch.long).view(1, -1).repeat(2, 1)
     edge_index = torch.cat([torch.tensor(edge_index), self_loops], dim=1)
 
@@ -134,12 +135,12 @@ def add_self_loops_to_adj(edge_index, num_nodes, edge_weight=None, undirected=Tr
     else:
         edge_weight = torch.cat([edge_weight, torch.ones(num_nodes, dtype=torch.float)], dim=0)
 
-    # 转成邻接矩阵
+    # Convert to adjacency matrix
     A = edge_index_to_adj(edge_index, num_nodes, edge_weight=edge_weight, undirected=undirected)
     return A
 
 def calculate_metrics(original, imputed, mask):
-    """计算被掩码区域的MSE和MAE"""
+    """Calculate MSE and MAE for the masked region"""
     original_masked = original[mask]
     imputed_masked = imputed[mask]
     
@@ -153,26 +154,26 @@ def calculate_metrics(original, imputed, mask):
 
 def save_results_to_yaml(results, dataset_name, model_name, p_value=0.1):
     """
-    将结果保存到YAML文件中，路径格式为 ./performance/{dataset}/{model}_{p}.yaml
+    Save results to a YAML file with path format ./performance/{dataset}/{model}_{p}.yaml
     """
-    # 创建目录
+    # Create directory
     performance_dir = "./performance"
     dataset_dir = os.path.join(performance_dir, dataset_name)
     os.makedirs(dataset_dir, exist_ok=True)
     
-    # 构造文件路径
+    # Construct file path
     file_name = f"{model_name}_{p_value}.yaml"
     file_path = os.path.join(dataset_dir, file_name)
     
-    # 保存结果到YAML文件
+    # Save results to YAML file
     with open(file_path, 'w') as f:
         yaml.dump(results, f, default_flow_style=False)
     
-    print(f"结果已保存到: {file_path}")
+    print(f"Results saved to: {file_path}")
 
 def safe_wasserstein_distance(x_impute, x, mask, sample_size=500):
     """
-    计算Wasserstein距离，使用样本点来避免计算复杂度过高
+    Calculate Wasserstein distance using sample points to avoid high computational complexity
     """
     M = mask.sum(1) > 0
     nimp = M.sum().item()
@@ -185,14 +186,14 @@ def safe_wasserstein_distance(x_impute, x, mask, sample_size=500):
     return wass
 
 def run_experiment(dataset_name, p_value, data_dir="./masked_datasets"):
-    """运行单个实验"""
+    """Run a single experiment"""
     file_path = os.path.join(data_dir, f"{dataset_name}_{p_value}.npz")
     if not os.path.exists(file_path):
         file_path = os.path.join(data_dir, f"{dataset_name}.npz")
         
-    print(f"加载数据: {file_path}")
+    print(f"Loading data: {file_path}")
     dataset = load_data(file_path)
-    print("预处理数据...")
+    print("Preprocessing data...")
     edge_index_np = dataset['A']
     x = dataset['X_original']
     x_miss = dataset['X_masked']
@@ -201,37 +202,35 @@ def run_experiment(dataset_name, p_value, data_dir="./masked_datasets"):
     edge_index = add_self_loops_to_adj(edge_index_np, num_nodes)
 
     models = {
-         
-              'RGSImp': RGSImp(batch_size=1024, lr=0.01, n_epochs=500, n_pairs=5, noise=0, numItermax=1000,
-                                   stopThr=1e-3, normalize=1),
-        }
+        'RGSImp': RGSImp(batch_size=1024, lr=0.01, n_epochs=500, n_pairs=5, noise=0, numItermax=1000,
+                         stopThr=1e-3, normalize=1),
+    }
 
-    print(f"节点数量: {num_nodes}, 边数量: {edge_index_np.shape[1]}")
-    # model_names=['mice','missforest','sink','tdm']
-    model_names=['RGSImp']
+    print(f"Number of nodes: {num_nodes}, Number of edges: {edge_index_np.shape[1]}")
+    model_names = ['RGSImp']
     results = {}
     for model_name in model_names:
         model = models[model_name]
 
         if model_name not in ['mean', 'median', 'mostfrequent', 'gain', 'em', 'mice', 'miracle', 'ice', 'mice',
-                                            'miwae','RGSImp']:
+                              'miwae', 'RGSImp']:
             x_impute = model.fit_transform(x_miss.copy())
         elif model_name in ['RGSImp']:
-            x_impute = model.fit_transform(x_miss.copy(),edge_index_np)
+            x_impute = model.fit_transform(x_miss.copy(), edge_index_np)
         else:
             model._fit(x_miss.copy())
             x_impute = model._transform(x_miss.copy())
+            
         rmse = RMSE(x_impute, x, mask)
-        has_nan = np.isnan(x).any()   # True 表示存在 NaN
-
+        has_nan = np.isnan(x).any()   # True indicates presence of NaN
         mae = MAE(x_impute, x, mask)
-        mse=MSE(x_impute, x, mask)
-        # 使用安全的Wasserstein距离计算方法
+        mse = MSE(x_impute, x, mask)
+        # Calculate Wasserstein distance using safe method
         wass = safe_wasserstein_distance(x_impute, x, mask, sample_size=500)
-        result={"RMSE": rmse.item(), "MAE": mae.item(), "WASS": wass,"MSE":mse.item()}
-        print(model_name,':',result)
+        result = {"RMSE": rmse.item(), "MAE": mae.item(), "WASS": wass, "MSE": mse.item()}
+        print(f"{model_name}: {result}")
         
-        # 保存结果到YAML文件
+        # Save results to YAML file
         save_results_to_yaml(result, dataset_name, model_name, p_value)
         results[model_name] = result
         
@@ -241,41 +240,41 @@ def main():
     if torch.cuda.is_available():
         device = torch.device('cuda')
         torch.backends.cudnn.benchmark = True
-        print(f"使用GPU: {torch.cuda.get_device_name(0)}")
+        print(f"Using GPU: {torch.cuda.get_device_name(0)}")
     else:
         device = torch.device('cpu')
-        print("未检测到GPU，使用CPU")
+        print("No GPU detected, using CPU")
     
     all_results = {}
     
-    # 运行所有数据集和p值的组合
+    # Run experiments for all dataset and p-value combinations
     for dataset_name in args.datasets:
         all_results[dataset_name] = {}
         for p_value in args.p:
             print(f"\n{'='*50}")
-            print(f"运行数据集 {dataset_name} 缺失率 {p_value}")
+            print(f"Running dataset {dataset_name} with missing rate {p_value}")
             print(f"{'='*50}")
             try:
                 result = run_experiment(dataset_name, p_value, args.data_dir)
                 all_results[dataset_name][str(p_value)] = result
             except Exception as e:
-                print(f"运行 {dataset_name} 缺失率 {p_value} 时出错: {str(e)}")
+                print(f"Error running {dataset_name} with missing rate {p_value}: {str(e)}")
                 all_results[dataset_name][str(p_value)] = {"error": str(e)}
     
-    # 保存结果到YAML文件
-    print(f"\n保存结果到 {args.output}")
+    # Save all results to YAML file
+    print(f"\nSaving all results to {args.output}")
     with open(args.output, 'w', encoding='utf-8') as f:
         yaml.dump(all_results, f, allow_unicode=True, default_flow_style=False)
     
-    # 打印结果摘要
-    print("\n实验结果摘要:")
+    # Print results summary
+    print("\nExperiment results summary:")
     print("="*50)
     for dataset_name, dataset_results in all_results.items():
-        print(f"\n数据集: {dataset_name}")
+        print(f"\nDataset: {dataset_name}")
         for p_value, p_results in dataset_results.items():
-            print(f"  缺失率 {p_value}:")
+            print(f"  Missing rate {p_value}:")
             if "error" in p_results:
-                print(f"    错误: {p_results['error']}")
+                print(f"    Error: {p_results['error']}")
             else:
                 for model_name, metrics in p_results.items():
                     print(f"    {model_name}: {metrics}")
